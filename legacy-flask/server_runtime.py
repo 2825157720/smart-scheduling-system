@@ -515,10 +515,14 @@ def server_info():
 
 @app.route("/api/storage-info")
 def storage_info():
+    database_available = db_json_store.check_available()
     return jsonify({
-        "mode": "database" if db_json_store.is_enabled() else "file",
+        "mode": "database" if database_available else "file",
         "database_configured": db_json_store.is_configured(),
-        "database_available": db_json_store.is_enabled(),
+        "database_available": database_available,
+        "database_kind": db_json_store.database_kind(),
+        "database_error": db_json_store.disabled_reason(),
+        "data_dir": str(DATA_DIR),
     })
 
 

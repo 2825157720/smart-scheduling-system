@@ -10,27 +10,77 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse, unquote
 
 TABLE_NAME = "app_json_documents"
 _disabled_reason = None
+_disabled_url = None
 
 
 def database_url() -> str:
     return os.environ.get("DATABASE_URL", "").strip()
 
 
+def _refresh_disabled_state(url=None) -> str:
+    global _disabled_reason, _disabled_url
+    url = database_url() if url is None else url
+    if not url or (_disabled_url is not None and _disabled_url != url):
+        _disabled_reason = None
+        _disabled_url = None
+    return url
+
+
 def is_configured() -> bool:
-    return bool(database_url())
+    return bool(_refresh_disabled_state())
 
 
 def is_enabled() -> bool:
-    return bool(database_url()) and not _disabled_reason
+    url = _refresh_disabled_state()
+    return bool(url) and not _disabled_reason
 
 
 def disabled_reason():
-    return _disabled_reason
+    _refresh_disabled_state()
+    return _disabled_reason or ""
 
 
-def _disable(exc):
-    global _disabled_reason
-    _disabled_reason = str(exc)
+def database_kind(url=None) -> str:
+    url = _refresh_disabled_state(database_url() if url is None else url)
+    if not url:
+        return "file"
+    scheme = urlparse(url).scheme.lower()
+    if scheme.startswith("sqlite"):
+        return "sqlite"
+    if scheme in ("postgres", "postgresql"):
+        return "postgres"
+    return "unknown"
+
+
+def check_available() -> bool:
+    url = _refresh_disabled_state()
+    if not url or _disabled_reason:
+        return False
+
+    try:
+        kind = database_kind(url)
+        if kind == "sqlite":
+            conn = _sqlite_connect(url)
+            try:
+                conn.execute("SELECT 1")
+            finally:
+                conn.close()
+        elif kind == "postgres":
+            with _postgres_connect(url) as conn:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT 1")
+        else:
+            raise RuntimeError(f"Unsupported DATABASE_URL scheme: {urlparse(url).scheme or 'missing'}")
+        return True
+    except Exception as exc:
+        _disable(url, exc)
+        return False
+
+
+def _disable(url, exc):
+    global _disabled_reason, _disabled_url
+    _disabled_reason = f"{exc.__class__.__name__}: {str(exc).splitlines()[0]}"
+    _disabled_url = url
 
 
 def document_key(path, data_dir=None) -> str:
@@ -44,34 +94,40 @@ def document_key(path, data_dir=None) -> str:
 
 
 def load_document(path, data_dir=None):
-    url = database_url()
+    url = _refresh_disabled_state()
     if not url or _disabled_reason:
         return None
 
     key = document_key(path, data_dir)
     try:
-        if url.startswith("sqlite:"):
+        kind = database_kind(url)
+        if kind == "sqlite":
             return _load_sqlite(url, key)
-        return _load_postgres(url, key)
+        if kind == "postgres":
+            return _load_postgres(url, key)
+        raise RuntimeError(f"Unsupported DATABASE_URL scheme: {urlparse(url).scheme or 'missing'}")
     except Exception as exc:
-        _disable(exc)
+        _disable(url, exc)
         return None
 
 
 def save_document(path, data, data_dir=None) -> bool:
-    url = database_url()
+    url = _refresh_disabled_state()
     if not url or _disabled_reason:
         return False
 
     key = document_key(path, data_dir)
     try:
-        if url.startswith("sqlite:"):
+        kind = database_kind(url)
+        if kind == "sqlite":
             _save_sqlite(url, key, data)
-        else:
+        elif kind == "postgres":
             _save_postgres(url, key, data)
+        else:
+            raise RuntimeError(f"Unsupported DATABASE_URL scheme: {urlparse(url).scheme or 'missing'}")
         return True
     except Exception as exc:
-        _disable(exc)
+        _disable(url, exc)
         return False
 
 

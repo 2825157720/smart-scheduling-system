@@ -9,6 +9,11 @@ import app as app_module
 
 
 class DatabaseJsonStoreTests(unittest.TestCase):
+    def setUp(self):
+        db_json_store._disabled_reason = None
+        if hasattr(db_json_store, "_disabled_url"):
+            db_json_store._disabled_url = None
+
     def test_sqlite_store_round_trips_json_by_relative_key(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "state.db"
@@ -55,6 +60,45 @@ class DatabaseJsonStoreTests(unittest.TestCase):
         self.assertEqual(payload["mode"], "file")
         self.assertFalse(payload["database_configured"])
         self.assertFalse(payload["database_available"])
+        self.assertEqual(payload["database_kind"], "file")
+        self.assertEqual(payload["database_error"], "")
+        self.assertIn("data_dir", payload)
+
+    def test_storage_info_reports_database_mode_with_available_database(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "state.db"
+            url = f"sqlite:///{db_path.as_posix()}"
+
+            with patch.dict(os.environ, {"DATABASE_URL": url}):
+                with app_module.app.test_request_context("/api/storage-info"):
+                    payload = app_module.storage_info().get_json()
+
+        self.assertEqual(payload["mode"], "database")
+        self.assertTrue(payload["database_configured"])
+        self.assertTrue(payload["database_available"])
+        self.assertEqual(payload["database_kind"], "sqlite")
+        self.assertEqual(payload["database_error"], "")
+
+    def test_broken_database_url_falls_back_to_file_and_reports_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target_dir = Path(tmp) / "data"
+            target_dir.mkdir()
+            target = target_dir / "sample.json"
+            db_path = Path(tmp) / "missing" / "state.db"
+            url = f"sqlite:///{db_path.as_posix()}"
+
+            with patch.dict(os.environ, {"DATABASE_URL": url}):
+                app_module.save_json(target, {"ok": True})
+                self.assertEqual(app_module.load_json(target, {}), {"ok": True})
+
+                with app_module.app.test_request_context("/api/storage-info"):
+                    payload = app_module.storage_info().get_json()
+
+        self.assertEqual(payload["mode"], "file")
+        self.assertTrue(payload["database_configured"])
+        self.assertFalse(payload["database_available"])
+        self.assertEqual(payload["database_kind"], "sqlite")
+        self.assertNotEqual(payload["database_error"], "")
 
 
 if __name__ == "__main__":
